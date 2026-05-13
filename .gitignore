@@ -1,0 +1,28 @@
+# Video files
+*.mp4
+
+# Model weights
+*.pt
+
+# Pickle data files
+*.pkl
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+
+# Virtual environment
+venv/
+.venv/
+env/
+
+# Claude Code harness state
+.claude/
+
+# Editor / OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
