@@ -37,94 +37,7 @@ from core import (iou, crop_for_pair, detect_bows, IOU_PROPAGATE_MIN,
                   SHINAI_PAD_FACTOR, HEADSPACE_FACTOR,
                   MARGIN_X, MARGIN_Y_TOP, MARGIN_Y_BOTTOM)
 
-import json
-
-
-_DIR = Path(__file__).resolve().parent
-_DATA_DIR = _DIR / "data"
-CONFIG_FILE = _DATA_DIR / "aimatchan_config.json"
-# Pre-2026 location; imported once if the new config file doesn't exist yet.
-_LEGACY_FILE = Path.home() / ".config" / "autotrack" / "settings.json"
-
-DEFAULTS = {
-    # Timeline wheel: True flips the wheel direction.
-    # Pan default: wheel up = forward in time (right).
-    # Zoom default: ctrl+wheel up = zoom in.
-    "wheel_pan_inverted": False,
-    "wheel_zoom_inverted": False,
-    # Render dialog — remembered between runs.
-    "render_preset": 1,             # index into RenderDialog.PRESETS (1440p)
-    "render_width": 2560,
-    "render_height": 1440,
-    "render_smooth": 30,
-    "render_limit_preset": 0,       # index into RenderDialog.LIMIT_PRESETS
-    "render_limit_sec": 240,
-    "render_overlay": False,
-    "render_out_dir": "",
-}
-
-
-def load_config() -> dict:
-    """Read the config file, filling anything missing from DEFAULTS.
-    Keys not in DEFAULTS are kept as-is, so a value written by another
-    build survives a round-trip instead of being silently dropped."""
-    path = CONFIG_FILE if CONFIG_FILE.exists() else _LEGACY_FILE
-    if path.exists():
-        try:
-            with path.open() as f:
-                saved = json.load(f)
-            if isinstance(saved, dict):
-                return {**DEFAULTS, **saved}
-        except Exception:
-            pass
-    return dict(DEFAULTS)
-
-
-def save_config(data: dict) -> None:
-    """Write the whole config dict. Never raises — a settings file we
-    can't write must not take the editor down mid-session."""
-    try:
-        _DATA_DIR.mkdir(parents=True, exist_ok=True)
-        with CONFIG_FILE.open("w") as f:
-            json.dump(data, f, indent=4, ensure_ascii=False)
-    except Exception as e:
-        print(f"Failed to save config: {e}")
-
-
-class Settings:
-    """Singleton view over load_config()/save_config().
-    Accessed via Settings.get_instance()."""
-
-    DEFAULTS = DEFAULTS
-
-    _instance = None
-
-    def __init__(self) -> None:
-        self._data: dict = load_config()
-
-    @classmethod
-    def get_instance(cls) -> "Settings":
-        if cls._instance is None:
-            cls._instance = cls()
-        return cls._instance
-
-    def load(self) -> None:
-        self._data = load_config()
-
-    def save(self) -> None:
-        save_config(self._data)
-
-    def get(self, key: str, default=None):
-        return self._data.get(key, DEFAULTS.get(key, default))
-
-    def set(self, key: str, value) -> None:
-        self._data[key] = value
-        self.save()
-
-    def update(self, values: dict) -> None:
-        """Set several keys with a single write."""
-        self._data.update(values)
-        self.save()
+import aimatchan_config as cfg
 
 
 def _make_crosshair_cursor(color: QColor, size: int = 28) -> QCursor:
@@ -1144,10 +1057,10 @@ class RenderDialog(QDialog):
         ("Custom…", -1),
     ]
 
-    def __init__(self, default_out: Path, parent=None) -> None:
+    def __init__(self, default_out: Path, parent=None, config=None) -> None:
         super().__init__(parent)
         self.setWindowTitle("Render — settings")
-        s = Settings.get_instance()
+        self.config = config if config is not None else cfg.load_config()
         self.combo_preset = QComboBox()
         for name, _, _ in self.PRESETS:
             self.combo_preset.addItem(name)
@@ -1165,8 +1078,8 @@ class RenderDialog(QDialog):
         self.spin_limit = QSpinBox()
         self.spin_limit.setRange(1, 7200); self.spin_limit.setSuffix(" s")
         self.chk_overlay = QCheckBox("Draw A/B box overlay (debug)")
-        self._load_settings(s)
-        out_dir = s.get("render_out_dir")
+        self._load_settings()
+        out_dir = self.config.get("render_out_dir", "")
         if out_dir and Path(out_dir).is_dir():
             default_out = Path(out_dir) / default_out.name
         self.edit_out = QLineEdit(str(default_out))
@@ -1205,8 +1118,8 @@ class RenderDialog(QDialog):
         self._on_preset()
         self._on_limit_preset()
 
-    def _load_settings(self, s: "Settings") -> None:
-        """Restore the last-used render options from the config file."""
+    def _load_settings(self) -> None:
+        """Restore the last-used render options from the config."""
         def _clamp_idx(val, options) -> int:
             try:
                 i = int(val)
@@ -1214,28 +1127,28 @@ class RenderDialog(QDialog):
                 return 0
             return i if 0 <= i < len(options) else 0
 
+        c = self.config
         self.combo_preset.setCurrentIndex(
-            _clamp_idx(s.get("render_preset"), self.PRESETS))
-        self.spin_w.setValue(int(s.get("render_width")))
-        self.spin_h.setValue(int(s.get("render_height")))
-        self.spin_smooth.setValue(int(s.get("render_smooth")))
+            _clamp_idx(c.get("render_preset", 1), self.PRESETS))
+        self.spin_w.setValue(int(c.get("render_width", 2560)))
+        self.spin_h.setValue(int(c.get("render_height", 1440)))
+        self.spin_smooth.setValue(int(c.get("render_smooth", 30)))
         self.combo_limit.setCurrentIndex(
-            _clamp_idx(s.get("render_limit_preset"), self.LIMIT_PRESETS))
-        self.spin_limit.setValue(int(s.get("render_limit_sec")))
-        self.chk_overlay.setChecked(bool(s.get("render_overlay")))
+            _clamp_idx(c.get("render_limit_preset", 0), self.LIMIT_PRESETS))
+        self.spin_limit.setValue(int(c.get("render_limit_sec", 240)))
+        self.chk_overlay.setChecked(bool(c.get("render_overlay", False)))
 
     def save_settings(self) -> None:
         """Persist the current widget state — one write, on OK."""
-        Settings.get_instance().update({
-            "render_preset": self.combo_preset.currentIndex(),
-            "render_width": self.spin_w.value(),
-            "render_height": self.spin_h.value(),
-            "render_smooth": self.spin_smooth.value(),
-            "render_limit_preset": self.combo_limit.currentIndex(),
-            "render_limit_sec": self.spin_limit.value(),
-            "render_overlay": self.chk_overlay.isChecked(),
-            "render_out_dir": str(Path(self.edit_out.text()).parent),
-        })
+        self.config["render_preset"] = self.combo_preset.currentIndex()
+        self.config["render_width"] = self.spin_w.value()
+        self.config["render_height"] = self.spin_h.value()
+        self.config["render_smooth"] = self.spin_smooth.value()
+        self.config["render_limit_preset"] = self.combo_limit.currentIndex()
+        self.config["render_limit_sec"] = self.spin_limit.value()
+        self.config["render_overlay"] = self.chk_overlay.isChecked()
+        self.config["render_out_dir"] = str(Path(self.edit_out.text()).parent)
+        cfg.save_config(self.config)
 
     def _on_limit_preset(self) -> None:
         _, secs = self.LIMIT_PRESETS[self.combo_limit.currentIndex()]
@@ -1280,22 +1193,24 @@ class RenderDialog(QDialog):
 
 
 class SettingsDialog(QDialog):
-    """User-preference dialog. Reads/writes the global Settings instance."""
+    """User-preference dialog. Reads/writes the app's config dict."""
 
-    def __init__(self, parent=None) -> None:
+    def __init__(self, parent=None, config=None) -> None:
         super().__init__(parent)
         self.setWindowTitle("Settings")
-        s = Settings.get_instance()
+        self.config = config if config is not None else cfg.load_config()
 
         self.chk_pan_inv = QCheckBox(
             "Invert timeline wheel pan direction\n"
             "(default: wheel up = forward in time)")
-        self.chk_pan_inv.setChecked(bool(s.get("wheel_pan_inverted")))
+        self.chk_pan_inv.setChecked(
+            bool(self.config.get("wheel_pan_inverted", False)))
 
         self.chk_zoom_inv = QCheckBox(
             "Invert ctrl+wheel zoom direction\n"
             "(default: wheel up = zoom in)")
-        self.chk_zoom_inv.setChecked(bool(s.get("wheel_zoom_inverted")))
+        self.chk_zoom_inv.setChecked(
+            bool(self.config.get("wheel_zoom_inverted", False)))
 
         bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok
                               | QDialogButtonBox.StandardButton.Cancel)
@@ -1326,6 +1241,7 @@ class EditWindow(QMainWindow):
                  sidecar_path: Path | None = None) -> None:
         super().__init__()
         self.MAX_UNDO = 50
+        self.config = cfg.load_config()
         self._reset_session_state()
         # Playback timer is created once and re-tuned per session.
         self._play_timer = QTimer(self)
@@ -1656,19 +1572,17 @@ class EditWindow(QMainWindow):
         act_render.triggered.connect(self._open_render_dialog)
 
     def _open_settings_dialog(self) -> None:
-        dlg = SettingsDialog(self)
+        dlg = SettingsDialog(self, self.config)
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return
-        s = Settings.get_instance()
-        for k, v in dlg.values().items():
-            s.set(k, v)
+        self.config.update(dlg.values())
+        cfg.save_config(self.config)
         self._apply_settings_to_widgets()
 
     def _apply_settings_to_widgets(self) -> None:
-        s = Settings.get_instance()
         self.timeline.set_wheel_options(
-            s.get("wheel_pan_inverted"),
-            s.get("wheel_zoom_inverted"))
+            self.config.get("wheel_pan_inverted", False),
+            self.config.get("wheel_zoom_inverted", False))
 
     # ---------- frame handling ----------
 
@@ -2294,7 +2208,7 @@ class EditWindow(QMainWindow):
         # Save current edits first so render reads the latest.
         self._save_edits()
         default_out = self.edit_path.with_suffix(".out.mp4")
-        dlg = RenderDialog(default_out, self)
+        dlg = RenderDialog(default_out, self, self.config)
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return
         dlg.save_settings()
