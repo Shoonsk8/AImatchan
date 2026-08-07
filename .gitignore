@@ -21,6 +21,9 @@ env/
 # Claude Code harness state
 .claude/
 
+# Local user settings (aimatchan_config.json)
+data/
+
 # Editor / OS
 .vscode/
 .idea/

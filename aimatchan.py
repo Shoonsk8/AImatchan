@@ -40,24 +40,67 @@ from core import (iou, crop_for_pair, detect_bows, IOU_PROPAGATE_MIN,
 import json
 
 
-class Settings:
-    """User preferences persisted to ~/.config/autotrack/settings.json.
-    Singleton accessed via Settings.get_instance()."""
+_DIR = Path(__file__).resolve().parent
+_DATA_DIR = _DIR / "data"
+CONFIG_FILE = _DATA_DIR / "aimatchan_config.json"
+# Pre-2026 location; imported once if the new config file doesn't exist yet.
+_LEGACY_FILE = Path.home() / ".config" / "autotrack" / "settings.json"
 
-    DEFAULTS = {
-        # Timeline wheel: True flips the wheel direction.
-        # Pan default: wheel up = forward in time (right).
-        # Zoom default: ctrl+wheel up = zoom in.
-        "wheel_pan_inverted": False,
-        "wheel_zoom_inverted": False,
-    }
+DEFAULTS = {
+    # Timeline wheel: True flips the wheel direction.
+    # Pan default: wheel up = forward in time (right).
+    # Zoom default: ctrl+wheel up = zoom in.
+    "wheel_pan_inverted": False,
+    "wheel_zoom_inverted": False,
+    # Render dialog — remembered between runs.
+    "render_preset": 1,             # index into RenderDialog.PRESETS (1440p)
+    "render_width": 2560,
+    "render_height": 1440,
+    "render_smooth": 30,
+    "render_limit_preset": 0,       # index into RenderDialog.LIMIT_PRESETS
+    "render_limit_sec": 240,
+    "render_overlay": False,
+    "render_out_dir": "",
+}
+
+
+def load_config() -> dict:
+    """Read the config file, filling anything missing from DEFAULTS.
+    Keys not in DEFAULTS are kept as-is, so a value written by another
+    build survives a round-trip instead of being silently dropped."""
+    path = CONFIG_FILE if CONFIG_FILE.exists() else _LEGACY_FILE
+    if path.exists():
+        try:
+            with path.open() as f:
+                saved = json.load(f)
+            if isinstance(saved, dict):
+                return {**DEFAULTS, **saved}
+        except Exception:
+            pass
+    return dict(DEFAULTS)
+
+
+def save_config(data: dict) -> None:
+    """Write the whole config dict. Never raises — a settings file we
+    can't write must not take the editor down mid-session."""
+    try:
+        _DATA_DIR.mkdir(parents=True, exist_ok=True)
+        with CONFIG_FILE.open("w") as f:
+            json.dump(data, f, indent=4, ensure_ascii=False)
+    except Exception as e:
+        print(f"Failed to save config: {e}")
+
+
+class Settings:
+    """Singleton view over load_config()/save_config().
+    Accessed via Settings.get_instance()."""
+
+    DEFAULTS = DEFAULTS
 
     _instance = None
 
     def __init__(self) -> None:
-        self._path = Path.home() / ".config" / "autotrack" / "settings.json"
-        self._data: dict = dict(self.DEFAULTS)
-        self.load()
+        self._data: dict = load_config()
 
     @classmethod
     def get_instance(cls) -> "Settings":
@@ -66,27 +109,21 @@ class Settings:
         return cls._instance
 
     def load(self) -> None:
-        if self._path.exists():
-            try:
-                with self._path.open() as f:
-                    saved = json.load(f)
-                if isinstance(saved, dict):
-                    for k, v in saved.items():
-                        if k in self.DEFAULTS:
-                            self._data[k] = v
-            except Exception:
-                pass
+        self._data = load_config()
 
     def save(self) -> None:
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        with self._path.open("w") as f:
-            json.dump(self._data, f, indent=2)
+        save_config(self._data)
 
-    def get(self, key: str):
-        return self._data.get(key, self.DEFAULTS.get(key))
+    def get(self, key: str, default=None):
+        return self._data.get(key, DEFAULTS.get(key, default))
 
     def set(self, key: str, value) -> None:
         self._data[key] = value
+        self.save()
+
+    def update(self, values: dict) -> None:
+        """Set several keys with a single write."""
+        self._data.update(values)
         self.save()
 
 
@@ -1110,10 +1147,10 @@ class RenderDialog(QDialog):
     def __init__(self, default_out: Path, parent=None) -> None:
         super().__init__(parent)
         self.setWindowTitle("Render — settings")
+        s = Settings.get_instance()
         self.combo_preset = QComboBox()
         for name, _, _ in self.PRESETS:
             self.combo_preset.addItem(name)
-        self.combo_preset.setCurrentIndex(1)  # 1440p
         self.combo_preset.currentIndexChanged.connect(self._on_preset)
         self.spin_w = QSpinBox()
         self.spin_w.setRange(320, 7680); self.spin_w.setSingleStep(2)
@@ -1121,15 +1158,17 @@ class RenderDialog(QDialog):
         self.spin_h.setRange(180, 4320); self.spin_h.setSingleStep(2)
         self.spin_smooth = QSpinBox()
         self.spin_smooth.setRange(0, 300); self.spin_smooth.setSuffix(" frames")
-        self.spin_smooth.setValue(30)
         self.combo_limit = QComboBox()
         for name, _ in self.LIMIT_PRESETS:
             self.combo_limit.addItem(name)
         self.combo_limit.currentIndexChanged.connect(self._on_limit_preset)
         self.spin_limit = QSpinBox()
         self.spin_limit.setRange(1, 7200); self.spin_limit.setSuffix(" s")
-        self.spin_limit.setValue(240)
         self.chk_overlay = QCheckBox("Draw A/B box overlay (debug)")
+        self._load_settings(s)
+        out_dir = s.get("render_out_dir")
+        if out_dir and Path(out_dir).is_dir():
+            default_out = Path(out_dir) / default_out.name
         self.edit_out = QLineEdit(str(default_out))
         btn_browse = QPushButton("Browse…")
         btn_browse.clicked.connect(self._browse)
@@ -1165,6 +1204,38 @@ class RenderDialog(QDialog):
         self.resize(560, 280)
         self._on_preset()
         self._on_limit_preset()
+
+    def _load_settings(self, s: "Settings") -> None:
+        """Restore the last-used render options from the config file."""
+        def _clamp_idx(val, options) -> int:
+            try:
+                i = int(val)
+            except (TypeError, ValueError):
+                return 0
+            return i if 0 <= i < len(options) else 0
+
+        self.combo_preset.setCurrentIndex(
+            _clamp_idx(s.get("render_preset"), self.PRESETS))
+        self.spin_w.setValue(int(s.get("render_width")))
+        self.spin_h.setValue(int(s.get("render_height")))
+        self.spin_smooth.setValue(int(s.get("render_smooth")))
+        self.combo_limit.setCurrentIndex(
+            _clamp_idx(s.get("render_limit_preset"), self.LIMIT_PRESETS))
+        self.spin_limit.setValue(int(s.get("render_limit_sec")))
+        self.chk_overlay.setChecked(bool(s.get("render_overlay")))
+
+    def save_settings(self) -> None:
+        """Persist the current widget state — one write, on OK."""
+        Settings.get_instance().update({
+            "render_preset": self.combo_preset.currentIndex(),
+            "render_width": self.spin_w.value(),
+            "render_height": self.spin_h.value(),
+            "render_smooth": self.spin_smooth.value(),
+            "render_limit_preset": self.combo_limit.currentIndex(),
+            "render_limit_sec": self.spin_limit.value(),
+            "render_overlay": self.chk_overlay.isChecked(),
+            "render_out_dir": str(Path(self.edit_out.text()).parent),
+        })
 
     def _on_limit_preset(self) -> None:
         _, secs = self.LIMIT_PRESETS[self.combo_limit.currentIndex()]
@@ -2226,6 +2297,7 @@ class EditWindow(QMainWindow):
         dlg = RenderDialog(default_out, self)
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return
+        dlg.save_settings()
         v = dlg.values()
         args = [
             "render.py",
