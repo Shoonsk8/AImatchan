@@ -1,5 +1,5 @@
 """
-AutoTrack edit GUI: load a video + detection sidecar, scrub through it,
+AImatchan GUI: load a video + detection sidecar, scrub through it,
 click on detections to assign them as Fighter A (red) or Fighter B (blue).
 Assignments propagate forward by IoU matching until they fail; failed
 frames are flagged on the timeline so you can jump to them and fix.
@@ -8,7 +8,7 @@ Output: an .edit.pkl next to the sidecar containing per-frame {A, B}
 detection indices.
 
 Usage:
-    python edit.py VIDEO SIDECAR
+    python aimatchan.py VIDEO SIDECAR
 """
 from __future__ import annotations
 
@@ -1099,6 +1099,14 @@ class RenderDialog(QDialog):
         ("Custom…", None, None),
     ]
 
+    # Per-segment duration cap. None = render the whole segment.
+    LIMIT_PRESETS = [
+        ("No limit", None),
+        ("180 s — YouTube Short", 180),
+        ("240 s — Suno hook", 240),
+        ("Custom…", -1),
+    ]
+
     def __init__(self, default_out: Path, parent=None) -> None:
         super().__init__(parent)
         self.setWindowTitle("Render — settings")
@@ -1114,6 +1122,13 @@ class RenderDialog(QDialog):
         self.spin_smooth = QSpinBox()
         self.spin_smooth.setRange(0, 300); self.spin_smooth.setSuffix(" frames")
         self.spin_smooth.setValue(30)
+        self.combo_limit = QComboBox()
+        for name, _ in self.LIMIT_PRESETS:
+            self.combo_limit.addItem(name)
+        self.combo_limit.currentIndexChanged.connect(self._on_limit_preset)
+        self.spin_limit = QSpinBox()
+        self.spin_limit.setRange(1, 7200); self.spin_limit.setSuffix(" s")
+        self.spin_limit.setValue(240)
         self.chk_overlay = QCheckBox("Draw A/B box overlay (debug)")
         self.edit_out = QLineEdit(str(default_out))
         btn_browse = QPushButton("Browse…")
@@ -1123,6 +1138,9 @@ class RenderDialog(QDialog):
         size_row.addWidget(self.spin_w)
         size_row.addWidget(QLabel("×"))
         size_row.addWidget(self.spin_h)
+        limit_row = QHBoxLayout()
+        limit_row.addWidget(self.combo_limit, stretch=1)
+        limit_row.addWidget(self.spin_limit)
         out_row = QHBoxLayout()
         out_row.addWidget(self.edit_out, stretch=1)
         out_row.addWidget(btn_browse)
@@ -1131,6 +1149,7 @@ class RenderDialog(QDialog):
         form.addRow("Preset:", self.combo_preset)
         form.addRow("Resolution:", size_row)
         form.addRow("Smoothing:", self.spin_smooth)
+        form.addRow("Max length:", limit_row)
         form.addRow("", self.chk_overlay)
         form.addRow("Output:", out_row)
 
@@ -1143,8 +1162,19 @@ class RenderDialog(QDialog):
         layout.addLayout(form)
         layout.addWidget(bb)
         self.setLayout(layout)
-        self.resize(560, 240)
+        self.resize(560, 280)
         self._on_preset()
+        self._on_limit_preset()
+
+    def _on_limit_preset(self) -> None:
+        _, secs = self.LIMIT_PRESETS[self.combo_limit.currentIndex()]
+        if secs is None:
+            self.spin_limit.setEnabled(False)
+        elif secs < 0:                      # Custom…
+            self.spin_limit.setEnabled(True)
+        else:
+            self.spin_limit.setValue(secs)
+            self.spin_limit.setEnabled(False)
 
     def _on_preset(self) -> None:
         idx = self.combo_preset.currentIndex()
@@ -1166,10 +1196,13 @@ class RenderDialog(QDialog):
             self.edit_out.setText(path)
 
     def values(self) -> dict:
+        _, secs = self.LIMIT_PRESETS[self.combo_limit.currentIndex()]
+        limit_sec = None if secs is None else self.spin_limit.value()
         return {
             "width": self.spin_w.value(),
             "height": self.spin_h.value(),
             "smooth": self.spin_smooth.value(),
+            "limit_sec": limit_sec,
             "overlay": self.chk_overlay.isChecked(),
             "out": Path(self.edit_out.text()),
         }
@@ -1232,7 +1265,7 @@ class EditWindow(QMainWindow):
         if video_path is not None and sidecar_path is not None:
             self.load_session(video_path, sidecar_path)
         else:
-            self.setWindowTitle("AutoTrack — File → Open Video… (Ctrl+O)")
+            self.setWindowTitle("AImatchan — File → Open Video… (Ctrl+O)")
             self.resize(1400, 900)
 
     def _reset_session_state(self) -> None:
@@ -1334,7 +1367,7 @@ class EditWindow(QMainWindow):
         self.headspace_curve.configure(len(self.frames))
         self.headspace_curve.set_points(self.headspace_curve_pts)
 
-        self.setWindowTitle(f"AutoTrack edit — {video_path.name}")
+        self.setWindowTitle(f"AImatchan — {video_path.name}")
         self._show_frame(0)
         return True
 
@@ -2204,6 +2237,8 @@ class EditWindow(QMainWindow):
             "--height", str(v["height"]),
             "--smooth", str(v["smooth"]),
         ]
+        if v["limit_sec"]:
+            args += ["--limit-sec", str(v["limit_sec"])]
         if v["overlay"]:
             args += ["--overlay-boxes"]
         self._run_subprocess("Running render.py…", args)

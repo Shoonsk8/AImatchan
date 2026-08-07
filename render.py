@@ -7,6 +7,7 @@ Usage:
     python render.py VIDEO SIDECAR EDIT [--out PATH]
                                         [--width 1920] [--height 1080]
                                         [--smooth 30]   # frames of moving avg
+                                        [--limit-sec 240]  # cap per segment
 """
 from __future__ import annotations
 
@@ -361,7 +362,8 @@ def _smooth_segment(raw: np.ndarray, seg_start: int, seg_end: int,
 
 def render(video_path: Path, sidecar_path: Path, edit_path: Path,
            out_path: Path, target_w: int, target_h: int,
-           smooth_window: int, overlay_boxes: bool = False) -> None:
+           smooth_window: int, overlay_boxes: bool = False,
+           limit_sec: float | None = None) -> None:
     with sidecar_path.open("rb") as f:
         sidecar = pickle.load(f)
     with edit_path.open("rb") as f:
@@ -436,6 +438,19 @@ def render(video_path: Path, sidecar_path: Path, edit_path: Path,
     else:
         segments = [(int(s), int(e)) for s, e in segments_raw]
 
+    if limit_sec:
+        max_frames = max(1, int(round(limit_sec * fps)))
+        capped = []
+        n_cut = 0
+        for s, e in segments:
+            if e - s + 1 > max_frames:
+                e = s + max_frames - 1
+                n_cut += 1
+            capped.append((s, e))
+        segments = capped
+        print(f"duration limit: {limit_sec:g}s ({max_frames} frames) per "
+              f"segment — {n_cut}/{len(segments)} truncated")
+
     print(f"rendering {len(segments)} segment(s)...")
     for i, (s, e) in enumerate(segments):
         if len(segments) == 1 and not segments_raw:
@@ -465,6 +480,9 @@ def main() -> None:
     ap.add_argument("--height", type=int, default=1080)
     ap.add_argument("--smooth", type=int, default=30,
                     help="moving-average window in frames (0 to disable)")
+    ap.add_argument("--limit-sec", type=float, default=None,
+                    help="cap each rendered segment to this many seconds "
+                         "(e.g. 180 YouTube Short, 240 Suno hook)")
     ap.add_argument("--overlay-boxes", action="store_true",
                     help="draw the A/B fighter boxes on the rendered output "
                          "(real assignments solid, interpolated dashed)")
@@ -473,7 +491,8 @@ def main() -> None:
         args.out = args.edit.with_suffix(".out.mp4")
     render(args.video, args.sidecar, args.edit, args.out,
            args.width, args.height, args.smooth,
-           overlay_boxes=args.overlay_boxes)
+           overlay_boxes=args.overlay_boxes,
+           limit_sec=args.limit_sec)
 
 
 if __name__ == "__main__":

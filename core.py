@@ -1,4 +1,4 @@
-"""Shared geometry helpers used by edit.py and render.py."""
+"""Shared geometry helpers used by aimatchan.py and render.py."""
 from __future__ import annotations
 
 import math
